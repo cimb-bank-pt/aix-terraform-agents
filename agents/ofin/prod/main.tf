@@ -1,6 +1,7 @@
 # Ofin (aix-agent-financial-advisor), production identity: Control Tower stage 12.
 # The Platform Engineer owns this file. PR -> terraform plan (posted on the PR);
-# merge -> terraform apply -> manifest + values to Control Tower (iac-run.sh).
+# merge -> plan -> "Apply" in Jenkins -> apply -> manifest + values to Control Tower
+# (Jenkinsfile).
 # POC: production uses the same project and LiteLLM gateway as staging; at the
 # bank, production is its own project.
 terraform {
@@ -13,7 +14,7 @@ terraform {
     }
   }
 
-  # Partial config; iac-run.sh passes the bucket and prefix agents/ofin/prod.
+  # Partial config; the Jenkinsfile passes the bucket and prefix agents/ofin/prod.
   backend "gcs" {}
 }
 

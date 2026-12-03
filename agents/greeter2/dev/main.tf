@@ -1,6 +1,7 @@
 # Greeter 2 (aix-agent-greeter2), staging identity: Control Tower stage 8 (CT-8).
 # The Platform Engineer owns this file. PR -> terraform plan (posted on the PR);
-# merge -> terraform apply -> manifest + values to Control Tower (iac-run.sh).
+# merge -> plan -> "Apply" in Jenkins -> apply -> manifest + values to Control Tower
+# (Jenkinsfile).
 terraform {
   required_version = ">= 1.5"
 
@@ -11,7 +12,7 @@ terraform {
     }
   }
 
-  # Partial config; iac-run.sh passes the bucket and prefix agents/greeter2/dev.
+  # Partial config; the Jenkinsfile passes the bucket and prefix agents/greeter2/dev.
   backend "gcs" {}
 }
 

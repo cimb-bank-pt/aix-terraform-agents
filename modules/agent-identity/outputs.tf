@@ -1,5 +1,5 @@
 output "app" {
-  description = "App folder name; iac-run.sh writes the manifest of this app."
+  description = "App folder name; the IaC pipeline writes the identity into this app's manifest."
   value       = var.app
 }
 

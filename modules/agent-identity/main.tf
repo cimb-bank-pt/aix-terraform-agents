@@ -71,7 +71,7 @@ resource "terraform_data" "litellm_key" {
   triggers_replace = [local.key_alias, local.secret_id, join(",", var.models), var.budget, var.key_version]
 
   provisioner "local-exec" {
-    command = "bash '${abspath("${path.module}/../../../../litellm-keyjob.sh")}' ${var.environment} generate"
+    command = "bash '${abspath("${path.module}/../../scripts/litellm-keyjob.sh")}' generate"
     environment = {
       KEY_ALIAS     = local.key_alias
       SECRET        = local.secret_id
