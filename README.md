@@ -30,8 +30,10 @@ merge to main ──▶ Jenkins
           key_version + 1 -> rotation (old key deleted, new key; deploy the agent again)
     → athena set-identity      account + key secret into <app>/service.yaml of cloudrun-athena-<env>,
                                committed to main with [skip ci] (the deploy pipeline ignores it)
-    → athena report-environment  ct_record output → Control Tower: a proposal on the ticket
-                               that the Platform Engineer confirms ("Use Terraform values")
+    → athena report-environment  only when ct_record changed → Control Tower: a proposal on the
+                               ticket that the Platform Engineer confirms ("Use Terraform values")
+
+manual run, parameter ROOTS="agents/ofin/prod"  → plan + Apply for those roots only (a retry)
 ```
 
 ## What Jenkins needs

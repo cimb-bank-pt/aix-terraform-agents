@@ -10,8 +10,8 @@
 //                  that saved plan (account, roles, key secret, LiteLLM key via the key job)
 //                  -> athena set-identity: account + key secret into <app>/service.yaml of
 //                     cloudrun-athena-<env>, committed to main with [skip ci]
-//                  -> athena report-environment: the values to Control Tower, as a proposal
-//                     that the Platform Engineer confirms on the ticket
+//                  -> athena report-environment (only when the values changed): the values to
+//                     Control Tower, as a proposal that the Platform Engineer confirms on the ticket
 //
 // A root is agents/<agent>/<env>/. A change under modules/ changes every root.
 // Webhook: GitHub "push" and "pull_request" events -> Cloud Run webhook relay (checks the
@@ -26,6 +26,7 @@ properties([
         string(name: 'GIT_BRANCH', defaultValue: 'main', description: 'Git branch to build/deploy (manual runs).'),
         string(name: 'tfStateBucket', defaultValue: 'devx-cimb-ct-poc-athena-tfstate', description: 'GCS bucket of the Terraform state (prefix agents/<agent>/<env>).'),
         string(name: 'pipelinesRepoUrl', defaultValue: 'https://github.com/rdxtremeity-1/jenkins-ai-platform.git', description: 'Repository of the athena CLI (folder athena-pipeline).'),
+        string(name: 'ROOTS', defaultValue: '', description: 'Manual runs only: the roots to plan and apply, space separated (for example agents/ofin/prod), to retry after a failed run. Empty = the roots that the last merge changed.'),
         string(name: 'applyApprovers', defaultValue: '', description: 'Jenkins users or groups who may click "Apply" (comma list). Empty = anyone who may run the job.')
     ]),
     pipelineTriggers([
@@ -88,6 +89,11 @@ def setupWorkspace(boolean isPr) {
 // The agent roots that the change touches. A removed root is skipped: the pipeline never
 // destroys an identity.
 List changedRoots(boolean isPr) {
+    if (!isPr && params.ROOTS?.trim() && !env.x_github_event) {
+        echo "Roots given by hand: ${params.ROOTS.trim()}"
+        return params.ROOTS.trim().split(/\s+/).collect { it.replaceAll('/+$', '') }
+                    .findAll { it ==~ /agents\/[^\/]+\/[^\/]+/ && fileExists("${it}/main.tf") }.unique().sort()
+    }
     def range = isPr ? 'origin/main...HEAD' : 'HEAD^ HEAD'
     def changedFiles = sh(returnStdout: true, script: "git diff --name-only ${range}").trim().split('\n')
     echo "--- Changed Files ---\n${changedFiles.join('\n')}\n---------------------"
@@ -143,12 +149,17 @@ def applyRoot(String root, String iacCommit) {
     }
 
     def app
+    def recordChanged
     dir(root) {
+        // The Terraform values before the apply (a root never applied has none).
+        def before = sh(returnStdout: true,
+                        script: 'terraform output -json ct_record 2>/dev/null || echo none').trim()
         echo ">> Terraform Apply"
         // The saved plan: exactly what the person saw. A stale plan fails here.
         sh 'terraform apply -input=false -no-color -lock-timeout=5m tfplan'
         app = sh(returnStdout: true, script: 'terraform output -raw app').trim()
         sh 'terraform output -json ct_record > ct-record.json'
+        recordChanged = readFile('ct-record.json').trim() != before
     }
     def record = "${env.WORKSPACE}/${root}/ct-record.json"
 
@@ -158,8 +169,15 @@ def applyRoot(String root, String iacCommit) {
         athena("set-identity --env ${envName} --app ${app} --record '${record}' " +
                "--config-repo ${configRepoFor(envName)}")
     }
-    echo ">> Control Tower: Terraform values"
-    athena("report-environment --env ${envName} --app ${app} --record '${record}' --iac-commit ${iacCommit}")
+    // Only new values go to Control Tower. A change for every agent (for example a module update)
+    // that leaves an agent's values as they were needs no ticket. New values without an open
+    // ticket still fail here: an identity must not change outside Control Tower (finding F7).
+    if (recordChanged) {
+        echo ">> Control Tower: Terraform values"
+        athena("report-environment --env ${envName} --app ${app} --record '${record}' --iac-commit ${iacCommit}")
+    } else {
+        echo ">> Terraform values unchanged: nothing new for Control Tower."
+    }
 }
 
 // Runs the athena CLI from the pipelines repository with uv.
