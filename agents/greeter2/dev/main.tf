@@ -32,7 +32,7 @@ module "agent" {
 
   roles  = ["roles/cloudtrace.agent"]
   models = ["gemini-3.5-flash-sg"]
-  budget = 50
+  budget = 60
 
   gateway_service_account   = "sa-athena-litellm-dev@devx-cimb-ct-poc.iam.gserviceaccount.com"
   litellm_url               = "https://aix-infra-litellm-66036035638.asia-southeast2.run.app"
