@@ -110,8 +110,8 @@ def world(tmp_path: Path):
     script = tmp_path / "job.sh"
     script.write_text(job_script())
 
-    def run(budget="60", version="1", rotate="1"):
-        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "ACTION": "generate",
+    def run(budget="60", version="1", rotate="1", action="generate"):
+        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "ACTION": action,
                "KEY_ALIAS": "greeter2-dev", "SECRET": "litellm-key-greeter2-dev", "PROJECT": "p",
                "MODELS": "gemini-3.5-flash-sg", "BUDGET": budget, "KEY_VERSION": version,
                "ROTATE": rotate, "LITELLM_URL": litellm.url, "LITELLM_MASTER_KEY": MASTER}
@@ -192,3 +192,31 @@ def test_a_refused_update_fails_the_job(world):
     result = run(budget="60")
     assert result.returncode != 0
     assert "refused" in result.stderr + result.stdout
+
+
+# ----- revoke (finding F1: a destroyed identity must not leave a valid key) -------------------
+
+
+def test_revoke_deletes_the_key_in_the_secret(world):
+    litellm, secret_file, run = world
+    run(budget="50")
+    result = run(action="revoke")
+    assert result.returncode == 0, result.stderr
+    assert litellm.keys == {}
+    assert "revoked in LiteLLM: 1" in result.stdout
+
+
+def test_revoke_without_a_secret_deletes_by_alias(world):
+    litellm, secret_file, run = world
+    run(budget="50")
+    secret_file.unlink()  # the secret was destroyed before (the old greeter case)
+    result = run(action="revoke")
+    assert result.returncode == 0, result.stderr
+    assert litellm.keys == {}
+
+
+def test_revoke_with_nothing_to_delete_is_fine(world):
+    litellm, secret_file, run = world
+    result = run(action="revoke")
+    assert result.returncode == 0, result.stderr
+    assert "no key of greeter2-dev" in result.stdout

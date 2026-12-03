@@ -10,7 +10,7 @@ with the Control Tower steps added (stage 8 = staging identity, stage 12 = produ
 | `Jenkinsfile` | the pipeline (bank structure, GitHub webhook) |
 | `agents/<agent>/<env>/main.tf` | one root: the agent's roles, models, budget; state prefix `agents/<agent>/<env>` |
 | `modules/agent-identity/` | account `agt-<short>-<env>`, project roles, key secret `litellm-key-<short>-<env>`, deployer `actAs`, LiteLLM key |
-| `scripts/litellm-keyjob.sh` | makes the LiteLLM key inside the VPC (Cloud Run job as the gateway account); the module calls it |
+| `scripts/litellm-keyjob.sh` | makes, updates, rotates or revokes the LiteLLM key inside the VPC (Cloud Run job as the gateway account); the module calls it |
 | `foundation/` | day-0 platform (VPC, gateway secrets). Not run by the pipeline |
 | `tests/` | `run.sh`: terraform fmt/validate, bash syntax, key job vs a fake LiteLLM (`test_keyjob.py`), Jenkinsfile flow test |
 
@@ -60,7 +60,8 @@ merge to main ──▶ Jenkins
 ## Known gaps
 - The PR plan runs as `ct-iac`, so code in a PR runs with ct-iac's rights during `plan`
   (the old Cloud Build trigger did the same). A read-only plan account is safer.
-- A removed root is not destroyed, and a destroy does not revoke the LiteLLM key (finding F1).
+- A removed root is not destroyed by the pipeline. When a root is destroyed (by hand), the
+  resource `litellm_key_revoke` deletes the agent's key in LiteLLM first (fixed 3 Dec, F1).
 - Fixed 3 Dec (F5): a budget change used to fail ("key alias already exists"); the key job now
   updates the key in place.
 - `foundation/` is applied by hand.
