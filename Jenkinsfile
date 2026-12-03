@@ -22,10 +22,10 @@ properties([
     // One run at a time: an apply waits for its "Apply" click, and the next run waits for it.
     disableConcurrentBuilds(),
     parameters([
-        string(name: 'GIT_CLONE_URL', defaultValue: 'https://github.com/rdxtremeity-1/aix-terraform-agents.git', description: 'Git repository URL containing the Terraform code.'),
+        string(name: 'GIT_CLONE_URL', defaultValue: 'https://github.com/cimb-bank-pt/aix-terraform-agents.git', description: 'Git repository URL containing the Terraform code.'),
         string(name: 'GIT_BRANCH', defaultValue: 'main', description: 'Git branch to build/deploy (manual runs).'),
         string(name: 'tfStateBucket', defaultValue: 'devx-cimb-ct-poc-athena-tfstate', description: 'GCS bucket of the Terraform state (prefix agents/<agent>/<env>).'),
-        string(name: 'pipelinesRepoUrl', defaultValue: 'https://github.com/rdxtremeity-1/jenkins-ai-platform.git', description: 'Repository of the athena CLI (folder athena-pipeline).'),
+        string(name: 'pipelinesRepoUrl', defaultValue: 'https://github.com/cimb-bank-pt/jenkins-ai-platform.git', description: 'Repository of the athena CLI (folder athena-pipeline).'),
         string(name: 'ROOTS', defaultValue: '', description: 'Manual runs only: the roots to plan and apply, space separated (for example agents/ofin/prod), to retry after a failed run. Empty = the roots that the last merge changed.'),
         string(name: 'applyApprovers', defaultValue: '', description: 'Jenkins users or groups who may click "Apply" (comma list). Empty = anyone who may run the job.')
     ]),
@@ -57,8 +57,8 @@ properties([
 
 // Config repository that gets the identity of an app, per environment.
 String configRepoFor(String envName) {
-    return [dev: 'https://github.com/rdxtremeity-1/cloudrun-athena-dev.git',
-            prod: 'https://github.com/rdxtremeity-1/cloudrun-athena-prod.git'][envName] ?:
+    return [dev: 'https://github.com/cimb-bank-pt/cloudrun-athena-dev.git',
+            prod: 'https://github.com/cimb-bank-pt/cloudrun-athena-prod.git'][envName] ?:
         error("No config repository for environment '${envName}'")
 }
 

@@ -88,12 +88,12 @@ check('merge: each root planned, approved, applied, then identity + record (sort
     "sh [${G}] terraform plan -input=false -no-color -lock-timeout=5m -detailed-exitcode -out=tfplan",
     "input Apply Terraform changes to ${G}? by platform-engineers",
     "sh [${G}] terraform apply -input=false -no-color -lock-timeout=5m tfplan",
-    "athena set-identity --env dev --app app-greeter2 --record '/ws/${G}/ct-record.json' --config-repo https://github.com/rdxtremeity-1/cloudrun-athena-dev.git",
+    "athena set-identity --env dev --app app-greeter2 --record '/ws/${G}/ct-record.json' --config-repo https://github.com/cimb-bank-pt/cloudrun-athena-dev.git",
     "athena report-environment --env dev --app app-greeter2 --record '/ws/${G}/ct-record.json' --iac-commit abc1230000",
     "sh [${O}] terraform plan -input=false -no-color -lock-timeout=5m -detailed-exitcode -out=tfplan",
     "input Apply Terraform changes to ${O}? by platform-engineers",
     "sh [${O}] terraform apply -input=false -no-color -lock-timeout=5m tfplan",
-    "athena set-identity --env prod --app app-ofin --record '/ws/${O}/ct-record.json' --config-repo https://github.com/rdxtremeity-1/cloudrun-athena-prod.git",
+    "athena set-identity --env prod --app app-ofin --record '/ws/${O}/ct-record.json' --config-repo https://github.com/cimb-bank-pt/cloudrun-athena-prod.git",
     "athena report-environment --env prod --app app-ofin --record '/ws/${O}/ct-record.json' --iac-commit abc1230000"
 ]*.toString(), r)
 check('merge: compares the merge commit with its parent', r.calls.contains('git diff --name-only HEAD^ HEAD'), r)
