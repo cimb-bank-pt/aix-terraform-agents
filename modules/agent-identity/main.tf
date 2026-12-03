@@ -90,3 +90,30 @@ resource "terraform_data" "litellm_key" {
 
   depends_on = [google_secret_manager_secret_iam_member.gateway]
 }
+
+# Revokes the agent's LiteLLM key when this identity is destroyed (finding F1: a destroy left the
+# key valid in LiteLLM). It is a separate resource on purpose: litellm_key is replaced on every
+# budget or model change, and a destroy-time step there would revoke the key the agent uses.
+# Changes of `input` update it in place; only a destroy of the identity runs the step.
+resource "terraform_data" "litellm_key_revoke" {
+  count = var.make_key ? 1 : 0
+  input = {
+    KEY_ALIAS     = local.key_alias
+    SECRET        = local.secret_id
+    LITELLM_URL   = var.litellm_url
+    PROJECT_ID    = var.project_id
+    REGION        = var.region
+    RUNTIME_SA    = split("@", var.gateway_service_account)[0]
+    VPC_CONNECTOR = var.vpc_connector
+  }
+
+  provisioner "local-exec" {
+    when        = destroy
+    command     = "bash '${abspath("${path.module}/../../scripts/litellm-keyjob.sh")}' revoke"
+    environment = self.input
+  }
+
+  # Destroyed before the secret and the gateway's access to it: the job reads the key first.
+  depends_on = [google_secret_manager_secret_iam_member.gateway]
+}
+

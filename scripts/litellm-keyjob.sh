@@ -3,7 +3,10 @@
 # modules/agent-identity calls it (local-exec) after it creates the agent's key
 # secret, and passes every setting below.
 #
-#   litellm-keyjob.sh generate|test
+#   litellm-keyjob.sh generate|test|revoke
+#
+#   revoke   delete the agent's key in LiteLLM (the key in the secret, and any key with the
+#            alias). The module runs it when the identity is destroyed (finding F1).
 #
 # Settings (environment):
 #   KEY_ALIAS     LiteLLM key alias (for example ofin-dev)                 required
@@ -28,13 +31,15 @@ set -euo pipefail
 die() { echo "ERROR: $*" >&2; exit 1; }
 log() { echo "===> $*"; }
 
-[[ $# -eq 1 ]] || die "usage: litellm-keyjob.sh generate|test"
+[[ $# -eq 1 ]] || die "usage: litellm-keyjob.sh generate|test|revoke"
 ACTION="$1"
 [[ -n "${PROJECT_ID:-}" && -n "${REGION:-}" && -n "${RUNTIME_SA:-}" && -n "${VPC_CONNECTOR:-}" ]] \
   || die "PROJECT_ID, REGION, RUNTIME_SA and VPC_CONNECTOR are required"
-[[ "${ACTION}" == generate || "${ACTION}" == test ]] || die "action must be generate or test"
-[[ -n "${KEY_ALIAS:-}" && -n "${SECRET:-}" && -n "${MODELS:-}" && -n "${LITELLM_URL:-}" ]] \
-  || die "KEY_ALIAS, SECRET, MODELS and LITELLM_URL are required"
+[[ "${ACTION}" =~ ^(generate|test|revoke)$ ]] || die "action must be generate, test or revoke"
+[[ -n "${KEY_ALIAS:-}" && -n "${SECRET:-}" && -n "${LITELLM_URL:-}" ]] \
+  || die "KEY_ALIAS, SECRET and LITELLM_URL are required"
+[[ "${ACTION}" == revoke || -n "${MODELS:-}" ]] || die "MODELS is required for ${ACTION}"
+MODELS="${MODELS:-none}"
 BUDGET="${BUDGET:-50}"; ROTATE="${ROTATE:-0}"; KEY_VERSION="${KEY_VERSION:-1}"
 [[ "${BUDGET}" =~ ^[0-9]+([.][0-9]+)?$ ]] || die "BUDGET must be a number"
 KEYJOB=athena-litellm-keyjob
@@ -119,6 +124,30 @@ if old:
 make_key()
 PY
     ;;
+  revoke)
+    "$PY" - <<'PY'
+import json, os, subprocess, urllib.error, urllib.request
+
+url, master = os.environ["LITELLM_URL"].rstrip("/"), os.environ["LITELLM_MASTER_KEY"]
+alias, secret, project = os.environ["KEY_ALIAS"], os.environ["SECRET"], os.environ["PROJECT"]
+
+def delete(body):
+    req = urllib.request.Request(url + "/key/delete", data=json.dumps(body).encode(), method="POST",
+                                 headers={"Authorization": f"Bearer {master}",
+                                          "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return len(json.loads(r.read() or b"{}").get("deleted_keys") or [])
+    except urllib.error.HTTPError:
+        return 0  # nothing to delete
+
+got = subprocess.run(["gcloud", "secrets", "versions", "access", "latest", f"--secret={secret}",
+                      f"--project={project}"], capture_output=True, text=True)
+key = got.stdout.strip() if got.returncode == 0 else ""
+gone = (delete({"keys": [key]}) if key else 0) + delete({"key_aliases": [alias]})
+print(f"key(s) of {alias} revoked in LiteLLM: {gone}" if gone else f"no key of {alias} in LiteLLM")
+PY
+    ;;
   test)
     key=$(gcloud secrets versions access latest --secret="$SECRET" --project="$PROJECT")
     model=${MODELS%%:*}
@@ -149,6 +178,11 @@ EXEC="$(gcloud run jobs execute "${KEYJOB}" "${G[@]}" --wait --format='value(met
   --update-env-vars="^##^ACTION=${ACTION}##KEY_ALIAS=${KEY_ALIAS}##MODELS=${MODELS//,/:}##BUDGET=${BUDGET}##SECRET=${SECRET}##PROJECT=${PROJECT_ID}##LITELLM_URL=${LITELLM_URL}##ROTATE=${ROTATE}##KEY_VERSION=${KEY_VERSION}")" \
   || FAILED=1
 sleep 5
+# The job's own lines, through the log view athena-keyjob (only this job's logs) on the project's
+# log bucket ct-default (the _Default sink writes there, in the region): the pipeline account
+# ct-iac may read that view and no other log (jenkins-ci-setup/scripts/cloud-setup.sh step 5).
 gcloud logging read "resource.type=cloud_run_job AND resource.labels.job_name=${KEYJOB} AND labels.\"run.googleapis.com/execution_name\"=\"${EXEC:-none}\" AND textPayload:*" \
-  --project="${PROJECT_ID}" --freshness=15m --order=asc --format='value(textPayload)' 2>/dev/null | sed 's/^/     job: /'
+  --project="${PROJECT_ID}" --bucket="${KEYJOB_LOG_BUCKET:-ct-default}" --location="${KEYJOB_LOG_LOCATION:-${REGION}}" \
+  --view="${KEYJOB_LOG_VIEW:-athena-keyjob}" \
+  --freshness=15m --order=asc --format='value(textPayload)' 2>/dev/null | sed 's/^/     job: /'
 [[ "${FAILED:-0}" == 0 ]] || die "job ${KEYJOB} (${ACTION}) failed; see the Cloud Run job logs"
