@@ -54,7 +54,7 @@ variable "budget" {
 }
 
 variable "key_version" {
-  description = "Raise by one to issue a new LiteLLM key (rotation). A change of models or budget also issues a new key."
+  description = "Raise by one to rotate the LiteLLM key (old key deleted, new key in the secret). A change of models or budget updates the existing key in place."
   type        = number
   default     = 1
 }

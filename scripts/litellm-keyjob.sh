@@ -11,7 +11,9 @@
 #   MODELS        comma list of models the key may call                    required
 #   BUDGET        USD per 30 days (default 50)
 #   LITELLM_URL   gateway base URL                                         required
-#   ROTATE=1      issue a new key even when the secret already has one
+#   ROTATE=1      act even when the secret already has a key: update it in place, or rotate it
+#                 when KEY_VERSION is new (Terraform always sets ROTATE=1)
+#   KEY_VERSION   the module's key_version (default 1); a new value means rotation
 #   PROJECT_ID, REGION    where the key job runs                         required
 #   RUNTIME_SA            gateway account name (before the @)             required
 #   VPC_CONNECTOR         VPC connector of the key job                    required
@@ -33,7 +35,7 @@ ACTION="$1"
 [[ "${ACTION}" == generate || "${ACTION}" == test ]] || die "action must be generate or test"
 [[ -n "${KEY_ALIAS:-}" && -n "${SECRET:-}" && -n "${MODELS:-}" && -n "${LITELLM_URL:-}" ]] \
   || die "KEY_ALIAS, SECRET, MODELS and LITELLM_URL are required"
-BUDGET="${BUDGET:-50}"; ROTATE="${ROTATE:-0}"
+BUDGET="${BUDGET:-50}"; ROTATE="${ROTATE:-0}"; KEY_VERSION="${KEY_VERSION:-1}"
 [[ "${BUDGET}" =~ ^[0-9]+([.][0-9]+)?$ ]] || die "BUDGET must be a number"
 KEYJOB=athena-litellm-keyjob
 GATEWAY_SA="${RUNTIME_SA}@${PROJECT_ID}.iam.gserviceaccount.com"
@@ -46,15 +48,76 @@ read -r -d '' JOB_SCRIPT <<'JOB' || true
 set -euo pipefail
 PY="$(gcloud info --format='value(basic.python_location)' 2>/dev/null || true)"; PY="${PY:-python3}"
 api() { curl -sS -X "$1" "${LITELLM_URL%/}$2" -H "Authorization: Bearer $3" -H 'Content-Type: application/json' ${4:+--data-binary "$4"}; }
-has_key() { gcloud secrets versions access latest --secret="$SECRET" --project="$PROJECT" >/dev/null 2>&1; }
 case "$ACTION" in
   generate)
-    if has_key && [[ "$ROTATE" != 1 ]]; then echo "key for $KEY_ALIAS already in $SECRET; unchanged"; exit 0; fi
-    body=$("$PY" -c 'import json,os;print(json.dumps({"key_alias":os.environ["KEY_ALIAS"],"models":os.environ["MODELS"].split(":"),"max_budget":float(os.environ["BUDGET"]),"budget_duration":"30d","metadata":{"agent":os.environ["KEY_ALIAS"],"managed_by":"terraform"}}))')
-    resp=$(api POST /key/generate "$LITELLM_MASTER_KEY" "$body")
-    key=$("$PY" -c 'import json,sys;print(json.load(sys.stdin)["key"])' <<<"$resp") || { echo "LiteLLM refused: $(head -c 300 <<<"$resp")"; exit 1; }
-    printf '%s' "$key" | gcloud secrets versions add "$SECRET" --project="$PROJECT" --data-file=- >/dev/null
-    echo "key for $KEY_ALIAS created (models ${MODELS//:/,}, budget \$$BUDGET / 30d) and stored in $SECRET"
+    # Make sure the secret holds a working key with this alias, models and budget.
+    #   no key yet                    -> new key, stored in the secret
+    #   key known, same key_version   -> /key/update in place (budget, models): the key value stays,
+    #                                    so the agent needs no restart and no old key is left behind
+    #   key known, new key_version    -> rotation: delete the old key, make a new one
+    #                                    (deploy the agent again so it reads the new key)
+    #   alias held by a key that is not in the secret -> delete that orphan key, then make a new one
+    "$PY" - <<'PY'
+import json, os, subprocess, sys, urllib.error, urllib.parse, urllib.request
+
+url, master = os.environ["LITELLM_URL"].rstrip("/"), os.environ["LITELLM_MASTER_KEY"]
+alias, secret, project = os.environ["KEY_ALIAS"], os.environ["SECRET"], os.environ["PROJECT"]
+models, budget = os.environ["MODELS"].split(":"), float(os.environ["BUDGET"])
+version, rotate = os.environ.get("KEY_VERSION", "1"), os.environ.get("ROTATE", "0") == "1"
+meta = {"agent": alias, "managed_by": "terraform", "key_version": version}
+limits = {"models": models, "max_budget": budget, "budget_duration": "30d", "metadata": meta}
+said = f"models {','.join(models)}, budget ${budget:g} / 30d"
+
+def api(method, path, body=None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url + path, data=data, method=method, headers={
+        "Authorization": f"Bearer {master}", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"{}")
+        except ValueError:
+            return e.code, {}
+
+def gcloud(*args, stdin=None):
+    return subprocess.run(["gcloud", *args, f"--project={project}"], input=stdin,
+                          capture_output=True, text=True)
+
+def make_key():
+    body = {"key_alias": alias, **limits}
+    code, resp = api("POST", "/key/generate", body)
+    if code == 400 and "already exists" in json.dumps(resp):
+        api("POST", "/key/delete", {"key_aliases": [alias]})
+        print(f"an old key with alias {alias} (not in {secret}) was deleted")
+        code, resp = api("POST", "/key/generate", body)
+    if "key" not in resp:
+        sys.exit(f"LiteLLM refused: {json.dumps(resp)[:300]}")
+    if gcloud("secrets", "versions", "add", secret, "--data-file=-", stdin=resp["key"]).returncode:
+        sys.exit(f"could not store the key in {secret}")
+    print(f"key for {alias} created ({said}) and stored in {secret}")
+
+got = gcloud("secrets", "versions", "access", "latest", f"--secret={secret}")
+old = got.stdout.strip() if got.returncode == 0 else ""
+if old and not rotate:
+    print(f"key for {alias} already in {secret}; unchanged")
+    sys.exit(0)
+if old:
+    code, info = api("GET", "/key/info?key=" + urllib.parse.quote(old, safe=""))
+    if code == 200 and isinstance(info.get("info"), dict):
+        have = str((info["info"].get("metadata") or {}).get("key_version", "1"))
+        if have == version:
+            code, resp = api("POST", "/key/update", {"key": old, **limits})
+            if code != 200:
+                sys.exit(f"LiteLLM refused the update: {json.dumps(resp)[:300]}")
+            print(f"key for {alias} updated in place ({said}); the key value is unchanged")
+            sys.exit(0)
+        api("POST", "/key/delete", {"keys": [old]})
+        print(f"rotation to key_version {version}: the old key of {alias} is deleted; "
+              "deploy the agent again so that it reads the new key")
+make_key()
+PY
     ;;
   test)
     key=$(gcloud secrets versions access latest --secret="$SECRET" --project="$PROJECT")
@@ -83,7 +146,7 @@ if [[ "${DRY_RUN:-0}" == "1" ]]; then
   exit 0
 fi
 EXEC="$(gcloud run jobs execute "${KEYJOB}" "${G[@]}" --wait --format='value(metadata.name)' \
-  --update-env-vars="^##^ACTION=${ACTION}##KEY_ALIAS=${KEY_ALIAS}##MODELS=${MODELS//,/:}##BUDGET=${BUDGET}##SECRET=${SECRET}##PROJECT=${PROJECT_ID}##LITELLM_URL=${LITELLM_URL}##ROTATE=${ROTATE}")" \
+  --update-env-vars="^##^ACTION=${ACTION}##KEY_ALIAS=${KEY_ALIAS}##MODELS=${MODELS//,/:}##BUDGET=${BUDGET}##SECRET=${SECRET}##PROJECT=${PROJECT_ID}##LITELLM_URL=${LITELLM_URL}##ROTATE=${ROTATE}##KEY_VERSION=${KEY_VERSION}")" \
   || FAILED=1
 sleep 5
 gcloud logging read "resource.type=cloud_run_job AND resource.labels.job_name=${KEYJOB} AND labels.\"run.googleapis.com/execution_name\"=\"${EXEC:-none}\" AND textPayload:*" \
