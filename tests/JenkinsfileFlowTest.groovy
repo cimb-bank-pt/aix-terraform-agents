@@ -9,7 +9,7 @@ def run(File root, Map s) {
     def env = [WORKSPACE: '/ws', BUILD_URL: 'http://j/iac/1/', JOB_NAME: 'terraform-agents'] + (s.env ?: [:])
     def params = [GIT_CLONE_URL: 'https://github.com/o/aix-terraform-agents.git', GIT_BRANCH: 'main',
                   tfStateBucket: 'tf-bucket', pipelinesRepoUrl: 'https://github.com/o/jenkins-ai-platform.git',
-                  applyApprovers: s.approvers ?: '']
+                  applyApprovers: s.approvers ?: '', ROOTS: s.rootsParam ?: '']
     def cwd = ['']
     def b = new Binding(env: env, params: params, currentBuild: [result: null])
     ['buildDiscarder', 'logRotator', 'disableConcurrentBuilds', 'parameters', 'string', 'pipelineTriggers',
@@ -26,7 +26,10 @@ def run(File root, Map s) {
     b.checkout = { Map m -> calls << "checkout ${cwd[0] ?: '.'} ${m.branches[0].name} ${m.userRemoteConfigs[0].refspec ?: ''}".trim() }
     b.findFiles = { Map m -> s.roots.collect { [path: "${it}/main.tf".toString()] } }
     b.fileExists = { String p -> s.roots.any { p == "${it}/main.tf".toString() } }
-    b.readFile = { String p -> s.plan ?: "plan of ${p}" }
+    b.readFile = { String p ->
+        if (p == 'ct-record.json') return (s.recordAfter ?: [:])[cwd[0]] ?: "after ${cwd[0]}"
+        s.plan ?: "plan of ${p}"
+    }
     b.input = { Map m -> calls << "input ${m.message}${m.submitter ? ' by ' + m.submitter : ''}"; if (s.abort) throw new Aborted() }
     b.githubPrComment = { Map m -> calls << "comment #${m.number} ${m.body.readLines()[0]} (${m.body.length()} chars)" }
     b.githubCommitStatus = { Map m -> calls << "status ${m.state} ${m.context} ${m.commit}" }
@@ -40,6 +43,7 @@ def run(File root, Map s) {
         if (script == 'git rev-parse HEAD') return 'abc1230000'
         if (script.startsWith('git diff --name-only')) { calls << script; return s.changed.join('\n') }
         if (script == 'terraform output -raw app') return "app-${cwd[0].split('/')[1]}"
+        if (script.startsWith('terraform output -json ct_record 2>/dev/null')) return (s.recordBefore ?: [:])[cwd[0]] ?: 'none'
         if (script.contains(' athena ')) { calls << ('athena ' + script.split(' athena ')[1]); return '' }
         calls << "sh [${cwd[0]}] ${script}"
         return ''
@@ -133,5 +137,22 @@ r = run(root, [env: push, roots: all, changed: ["${G}/main.tf"], planCodes: [(G)
 check('failed plan: the run stops, no Apply, status failure',
       r.failure?.contains('terraform plan failed') && !r.calls.any { it.startsWith('input') } &&
       r.calls[-1] == 'status failure jenkins/terraform-apply abc1230000', r)
+
+// 10. Values unchanged (a module update for every agent): apply, but no Control Tower report
+r = run(root, [env: push, roots: all, changed: ["${O}/main.tf"], recordBefore: [(O): 'same'], recordAfter: [(O): 'same']])
+check('unchanged Terraform values: applied, identity checked, no report to Control Tower',
+      r.calls.any { it.contains('terraform apply') } && r.calls.any { it.startsWith('athena set-identity') } &&
+      !r.calls.any { it.startsWith('athena report-environment') } && r.failure == null, r)
+
+// 11. A manual retry of one root (ROOTS), no webhook: only that root, no git diff
+r = run(root, [env: [:], roots: all, changed: [], rootsParam: 'agents/ofin/prod/ agents/nope/dev'])
+check('manual ROOTS: only the existing root given, planned and applied',
+      !r.calls.any { it.startsWith('git diff') } &&
+      r.calls.findAll { it.contains('terraform plan -input') } == ["sh [${O}] terraform plan -input=false -no-color -lock-timeout=5m -detailed-exitcode -out=tfplan".toString()] &&
+      r.calls.findAll { it.startsWith('input') } == ["input Apply Terraform changes to ${O}?".toString()], r)
+
+// 12. ROOTS is ignored for a webhook run
+r = run(root, [env: push, roots: all, changed: ["${G}/main.tf"], rootsParam: "${O}"])
+check('webhook run ignores ROOTS', r.calls.findAll { it.startsWith('input') } == ["input Apply Terraform changes to ${G}?".toString()], r)
 
 System.exit(failures)
