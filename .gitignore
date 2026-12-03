@@ -5,3 +5,5 @@ tfplan
 .iac/
 .ct/
 .DS_Store
+__pycache__/
+.pytest_cache/
