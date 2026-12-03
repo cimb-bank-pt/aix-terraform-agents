@@ -11,5 +11,6 @@ for root in agents/*/*; do
     && echo "ok    terraform validate ${root}"
 done
 bash -n scripts/*.sh && echo "ok    bash -n scripts"
+uv run --quiet --no-project --with pytest pytest -q tests/test_keyjob.py
 : "${GROOVY_JAR:?set GROOVY_JAR to groovy-all-2.4.21.jar}"
 "${JAVA:-java}" -cp "${GROOVY_JAR}" groovy.ui.GroovyMain tests/JenkinsfileFlowTest.groovy . 2>&1 | grep -v '^WARNING'

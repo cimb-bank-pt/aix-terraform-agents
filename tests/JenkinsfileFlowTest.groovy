@@ -32,6 +32,11 @@ def run(File root, Map s) {
     b.githubCommitStatus = { Map m -> calls << "status ${m.state} ${m.context} ${m.commit}" }
     b.sh = { arg ->
         String script = arg instanceof Map ? arg.script : arg
+        if (arg instanceof Map && arg.returnStatus) {   // terraform plan -detailed-exitcode
+            calls << "sh [${cwd[0]}] ${script}"
+            def codes = s.planCodes ?: [:]   // not `?: 2`: Groovy reads 0 (no changes) as false
+            return codes.containsKey(cwd[0]) ? codes[cwd[0]] : 2   // default: the plan has changes
+        }
         if (script == 'git rev-parse HEAD') return 'abc1230000'
         if (script.startsWith('git diff --name-only')) { calls << script; return s.changed.join('\n') }
         if (script == 'terraform output -raw app') return "app-${cwd[0].split('/')[1]}"
@@ -63,7 +68,7 @@ check('PR: runs on the IaC agent, checks out the PR head with main to compare',
       r.calls.contains('checkout jenkins-ai-platform main') && r.calls.contains('git diff --name-only origin/main...HEAD'), r)
 check('PR: init (state prefix of the root), plan to a file, plan as a PR comment', r.calls.findAll { it.startsWith('sh') || it.startsWith('comment') } == [
     "sh [${G}] terraform init -input=false -no-color -backend-config=bucket=tf-bucket -backend-config=prefix=agents/greeter2/dev",
-    "sh [${G}] terraform plan -input=false -no-color -lock-timeout=5m -out=tfplan",
+    "sh [${G}] terraform plan -input=false -no-color -lock-timeout=5m -detailed-exitcode -out=tfplan",
     "sh [${G}] terraform show -no-color tfplan > plan.txt",
     "comment #5 ### terraform plan: `${G}` (${'### terraform plan: `'.length() + G.length() + 1 + 5 + "plan of ${G}/plan.txt".length() + 4} chars)"
 ]*.toString(), r)
@@ -76,12 +81,12 @@ check('PR: GitHub status pending, then success (terraform-plan)',
 r = run(root, [env: push, roots: all, changed: ["${O}/main.tf", "${G}/variables.tf"], approvers: 'platform-engineers'])
 def steps = r.calls.findAll { it.startsWith('input') || it.startsWith('athena') || it.contains('terraform apply') || it.contains('terraform plan') }
 check('merge: each root planned, approved, applied, then identity + record (sorted roots)', steps == [
-    "sh [${G}] terraform plan -input=false -no-color -lock-timeout=5m -out=tfplan",
+    "sh [${G}] terraform plan -input=false -no-color -lock-timeout=5m -detailed-exitcode -out=tfplan",
     "input Apply Terraform changes to ${G}? by platform-engineers",
     "sh [${G}] terraform apply -input=false -no-color -lock-timeout=5m tfplan",
     "athena set-identity --env dev --app app-greeter2 --record '/ws/${G}/ct-record.json' --config-repo https://github.com/rdxtremeity-1/cloudrun-athena-dev.git",
     "athena report-environment --env dev --app app-greeter2 --record '/ws/${G}/ct-record.json' --iac-commit abc1230000",
-    "sh [${O}] terraform plan -input=false -no-color -lock-timeout=5m -out=tfplan",
+    "sh [${O}] terraform plan -input=false -no-color -lock-timeout=5m -detailed-exitcode -out=tfplan",
     "input Apply Terraform changes to ${O}? by platform-engineers",
     "sh [${O}] terraform apply -input=false -no-color -lock-timeout=5m tfplan",
     "athena set-identity --env prod --app app-ofin --record '/ws/${O}/ct-record.json' --config-repo https://github.com/rdxtremeity-1/cloudrun-athena-prod.git",
@@ -114,5 +119,19 @@ check('webhook from another repository: fails before the checkout',
 r = run(root, [env: pr, roots: all, changed: ["${G}/main.tf"], plan: 'x' * 70000])
 def size = (r.calls.find { it.startsWith('comment') } =~ /\((\d+) chars\)/)[0][1] as int
 check('long plan: the comment stays under the GitHub limit (65536)', size < 65536, r)
+
+// 8. A module change at merge: only roots whose plan has changes ask for "Apply"
+r = run(root, [env: push, roots: all, changed: ['modules/agent-identity/main.tf'],
+               planCodes: ['agents/greeter2/dev': 2, 'agents/greeter2/prod': 0, 'agents/ofin/dev': 0, 'agents/ofin/prod': 0]])
+check('merge, module change: 4 plans, one Apply click (the root with changes), one record',
+      r.calls.count { it.contains('terraform plan -input') } == 4 &&
+      r.calls.findAll { it.startsWith('input') } == ["input Apply Terraform changes to ${G}?".toString()] &&
+      r.calls.count { it.startsWith('athena report-environment') } == 1, r)
+
+// 9. A failed plan (exit code 1) stops the run
+r = run(root, [env: push, roots: all, changed: ["${G}/main.tf"], planCodes: [(G): 1]])
+check('failed plan: the run stops, no Apply, status failure',
+      r.failure?.contains('terraform plan failed') && !r.calls.any { it.startsWith('input') } &&
+      r.calls[-1] == 'status failure jenkins/terraform-apply abc1230000', r)
 
 System.exit(failures)

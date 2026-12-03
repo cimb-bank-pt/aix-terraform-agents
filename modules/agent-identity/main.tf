@@ -64,8 +64,9 @@ resource "google_secret_manager_secret_iam_member" "gateway" {
   member    = "serviceAccount:${var.gateway_service_account}"
 }
 
-# New key on create and when the alias, models, budget or key_version change.
-# The old key stays valid in LiteLLM until someone revokes it there.
+# Runs on create and when the alias, models, budget or key_version change. The key job then
+# updates the existing key in place (models, budget: same key value), or rotates it when
+# key_version changes (old key deleted, new key in the secret; deploy the agent again).
 resource "terraform_data" "litellm_key" {
   count            = var.make_key ? 1 : 0
   triggers_replace = [local.key_alias, local.secret_id, join(",", var.models), var.budget, var.key_version]
@@ -79,6 +80,7 @@ resource "terraform_data" "litellm_key" {
       BUDGET        = tostring(var.budget)
       LITELLM_URL   = var.litellm_url
       ROTATE        = "1"
+      KEY_VERSION   = tostring(var.key_version)
       PROJECT_ID    = var.project_id
       REGION        = var.region
       RUNTIME_SA    = split("@", var.gateway_service_account)[0]

@@ -12,7 +12,7 @@ with the Control Tower steps added (stage 8 = staging identity, stage 12 = produ
 | `modules/agent-identity/` | account `agt-<short>-<env>`, project roles, key secret `litellm-key-<short>-<env>`, deployer `actAs`, LiteLLM key |
 | `scripts/litellm-keyjob.sh` | makes the LiteLLM key inside the VPC (Cloud Run job as the gateway account); the module calls it |
 | `foundation/` | day-0 platform (VPC, gateway secrets). Not run by the pipeline |
-| `tests/` | `run.sh`: terraform fmt/validate, bash syntax, Jenkinsfile flow test with fake Jenkins steps |
+| `tests/` | `run.sh`: terraform fmt/validate, bash syntax, key job vs a fake LiteLLM (`test_keyjob.py`), Jenkinsfile flow test |
 
 ## Pipeline
 ```
@@ -22,10 +22,12 @@ PR to main  ──GitHub webhook──▶ relay ──▶ Jenkins (Jenkinsfile, 
 
 merge to main ──▶ Jenkins
   for each changed root:
-    terraform init → terraform plan
+    terraform init → terraform plan            (no changes: stop here, no Apply click)
     → Jenkins waits for a person to click "Apply" (no click within 60 minutes: nothing applied)
     → terraform apply of that saved plan
-        account + roles + key secret; the key job puts the agent's LiteLLM key into the secret
+        account + roles + key secret; the key job keeps the agent's LiteLLM key right:
+          first key -> new key in the secret; budget/models change -> same key updated in place;
+          key_version + 1 -> rotation (old key deleted, new key; deploy the agent again)
     → athena set-identity      account + key secret into <app>/service.yaml of cloudrun-athena-<env>,
                                committed to main with [skip ci] (the deploy pipeline ignores it)
     → athena report-environment  ct_record output → Control Tower: a proposal on the ticket
@@ -59,6 +61,8 @@ merge to main ──▶ Jenkins
 - The PR plan runs as `ct-iac`, so code in a PR runs with ct-iac's rights during `plan`
   (the old Cloud Build trigger did the same). A read-only plan account is safer.
 - A removed root is not destroyed, and a destroy does not revoke the LiteLLM key (finding F1).
+- Fixed 3 Dec (F5): a budget change used to fail ("key alias already exists"); the key job now
+  updates the key in place.
 - `foundation/` is applied by hand.
 
 ## Local checks

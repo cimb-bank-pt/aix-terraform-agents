@@ -5,7 +5,8 @@
 // as the code host and the Control Tower steps added.
 //
 //   PR to main     terraform plan of each changed root. The plan goes on the PR as a comment.
-//   merge to main  terraform plan -> a person clicks "Apply" in Jenkins -> terraform apply of
+//   merge to main  terraform plan (a root with no changes stops here)
+//                  -> a person clicks "Apply" in Jenkins -> terraform apply of
 //                  that saved plan (account, roles, key secret, LiteLLM key via the key job)
 //                  -> athena set-identity: account + key secret into <app>/service.yaml of
 //                     cloudrun-athena-<env>, committed to main with [skip ci]
@@ -101,7 +102,9 @@ List changedRoots(boolean isPr) {
     return roots.unique().sort().findAll { fileExists("${it}/main.tf") }
 }
 
-def planRoot(String root) {
+// Plans one root and returns true when the plan has changes
+// (terraform plan -detailed-exitcode: 0 = no changes, 2 = changes, anything else = error).
+boolean planRoot(String root) {
     def parts = root.split('/')  // agents/<agent>/<env>
     def agent = parts[1]
     def envName = parts[2]
@@ -110,8 +113,13 @@ def planRoot(String root) {
         sh "terraform init -input=false -no-color -backend-config=bucket=${params.tfStateBucket} " +
            "-backend-config=prefix=agents/${agent}/${envName}"
         echo ">> Terraform Plan"
-        sh 'terraform plan -input=false -no-color -lock-timeout=5m -out=tfplan'
+        def code = sh(returnStatus: true,
+                      script: 'terraform plan -input=false -no-color -lock-timeout=5m -detailed-exitcode -out=tfplan')
+        if (code != 0 && code != 2) {
+            error("terraform plan failed in ${root} (exit code ${code})")
+        }
         sh 'terraform show -no-color tfplan > plan.txt'
+        return code == 2
     }
 }
 
@@ -186,11 +194,14 @@ node('athena-iac-nonprod') {
                 }
                 for (String root in roots) {
                     echo "Processing changes for [${root}]."
-                    planRoot(root)
+                    def changes = planRoot(root)
                     if (isPr) {
                         commentPlan(root)
-                    } else {
+                    } else if (changes) {
                         applyRoot(root, iacCommit)
+                    } else {
+                        // Nothing to apply, so no "Apply" click and nothing new for Control Tower.
+                        echo "No changes in ${root}: nothing to apply."
                     }
                 }
             }
