@@ -70,8 +70,27 @@ variable "litellm_url" {
 }
 
 variable "vpc_connector" {
-  description = "Serverless VPC Access connector of the key job (LiteLLM has internal ingress)."
+  description = "Old network: Serverless VPC Access connector of the key job (LiteLLM has internal ingress). Not used when vpc_network is set."
   type        = string
+  default     = ""
+}
+
+variable "vpc_network" {
+  description = "New platform network (aix-terraform-platform): VPC of the key job, Direct VPC egress, no connector. Set it with vpc_subnet."
+  type        = string
+  default     = ""
+}
+
+variable "vpc_subnet" {
+  description = "Subnet of the key job when vpc_network is set."
+  type        = string
+  default     = ""
+}
+
+variable "keyjob_name" {
+  description = "Cloud Run job of the key job when vpc_network is set (the connector setup uses athena-litellm-keyjob)."
+  type        = string
+  default     = "ct-litellm-keyjob"
 }
 
 variable "deployer_service_accounts" {

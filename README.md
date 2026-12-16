@@ -10,7 +10,7 @@ with the Control Tower steps added (stage 8 = staging identity, stage 12 = produ
 | `Jenkinsfile` | the pipeline (bank structure, GitHub webhook) |
 | `agents/<agent>/<env>/main.tf` | one root: the agent's roles, models, budget; state prefix `agents/<agent>/<env>` |
 | `modules/agent-identity/` | account `agt-<short>-<env>`, project roles, key secret `litellm-key-<short>-<env>`, deployer `actAs`, LiteLLM key |
-| `scripts/litellm-keyjob.sh` | makes, updates, rotates or revokes the LiteLLM key inside the VPC (Cloud Run job as the gateway account); the module calls it |
+| `scripts/litellm-keyjob.sh` | makes, updates, rotates or revokes the LiteLLM key inside the VPC (Cloud Run job as the gateway account); the module calls it. Network: the old connector (`vpc_connector`, job `athena-litellm-keyjob`) or the new platform network (`vpc_network` + `vpc_subnet`, Direct VPC egress, job `ct-litellm-keyjob`, gateway `ct-litellm`) |
 | `foundation/` | day-0 platform (VPC, gateway secrets). Not run by the pipeline |
 | `tests/` | `run.sh`: terraform fmt/validate, bash syntax, key job vs a fake LiteLLM (`test_keyjob.py`), Jenkinsfile flow test |
 

@@ -19,7 +19,9 @@
 #   KEY_VERSION   the module's key_version (default 1); a new value means rotation
 #   PROJECT_ID, REGION    where the key job runs                         required
 #   RUNTIME_SA            gateway account name (before the @)             required
-#   VPC_CONNECTOR         VPC connector of the key job                    required
+#   VPC_CONNECTOR         VPC connector of the key job                    required, or:
+#   VPC_NETWORK + VPC_SUBNET   Direct VPC egress of the key job (new platform network, no connector)
+#   KEYJOB                name of the Cloud Run job (default athena-litellm-keyjob)
 #   DRY_RUN=1     print the gcloud commands
 #
 # The Cloud Run job athena-litellm-keyjob runs as the gateway account (which
@@ -33,8 +35,15 @@ log() { echo "===> $*"; }
 
 [[ $# -eq 1 ]] || die "usage: litellm-keyjob.sh generate|test|revoke"
 ACTION="$1"
-[[ -n "${PROJECT_ID:-}" && -n "${REGION:-}" && -n "${RUNTIME_SA:-}" && -n "${VPC_CONNECTOR:-}" ]] \
-  || die "PROJECT_ID, REGION, RUNTIME_SA and VPC_CONNECTOR are required"
+[[ -n "${PROJECT_ID:-}" && -n "${REGION:-}" && -n "${RUNTIME_SA:-}" ]] \
+  || die "PROJECT_ID, REGION and RUNTIME_SA are required"
+if [[ -n "${VPC_NETWORK:-}" && -n "${VPC_SUBNET:-}" ]]; then
+  NET_FLAGS=(--network="${VPC_NETWORK}" --subnet="${VPC_SUBNET}")
+elif [[ -n "${VPC_CONNECTOR:-}" ]]; then
+  NET_FLAGS=(--vpc-connector="${VPC_CONNECTOR}")
+else
+  die "set VPC_CONNECTOR, or VPC_NETWORK and VPC_SUBNET"
+fi
 [[ "${ACTION}" =~ ^(generate|test|revoke)$ ]] || die "action must be generate, test or revoke"
 [[ -n "${KEY_ALIAS:-}" && -n "${SECRET:-}" && -n "${LITELLM_URL:-}" ]] \
   || die "KEY_ALIAS, SECRET and LITELLM_URL are required"
@@ -42,7 +51,7 @@ ACTION="$1"
 MODELS="${MODELS:-none}"
 BUDGET="${BUDGET:-50}"; ROTATE="${ROTATE:-0}"; KEY_VERSION="${KEY_VERSION:-1}"
 [[ "${BUDGET}" =~ ^[0-9]+([.][0-9]+)?$ ]] || die "BUDGET must be a number"
-KEYJOB=athena-litellm-keyjob
+KEYJOB="${KEYJOB:-athena-litellm-keyjob}"
 GATEWAY_SA="${RUNTIME_SA}@${PROJECT_ID}.iam.gserviceaccount.com"
 G=(--project="${PROJECT_ID}" --region="${REGION}" --quiet)
 
@@ -165,7 +174,7 @@ SCRIPT_B64="$(printf '%s' "${JOB_SCRIPT}" | base64 | tr -d '\n')"
 log "LiteLLM key ${KEY_ALIAS} (${ACTION}) via ${KEYJOB}"
 run gcloud run jobs deploy "${KEYJOB}" "${G[@]}" \
   --image=gcr.io/google.com/cloudsdktool/google-cloud-cli:alpine \
-  --service-account="${GATEWAY_SA}" --vpc-connector="${VPC_CONNECTOR}" --vpc-egress=all-traffic \
+  --service-account="${GATEWAY_SA}" "${NET_FLAGS[@]}" --vpc-egress=all-traffic \
   --set-secrets=LITELLM_MASTER_KEY=litellm-master-key:latest \
   --set-env-vars="SCRIPT_B64=${SCRIPT_B64}" \
   --command=bash --args=-c,'echo "$SCRIPT_B64" | base64 -d | bash' \
