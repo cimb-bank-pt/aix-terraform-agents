@@ -193,7 +193,7 @@ node('athena-iac-nonprod') {
     def statusContext = isPr ? 'jenkins/terraform-plan' : 'jenkins/terraform-apply'
 
     withEnv([
-        "CT_API_URL=https://cimb-tower-api-66036035638.asia-southeast2.run.app",
+        "CT_API_URL=https://ct-api-66036035638.asia-southeast2.run.app",
         "CT_GATE_MODE=enforce",
         "CT_STATE_DIR=${env.WORKSPACE}/.ct",
         "PIPELINE_RUN_ID=${env.BUILD_URL}"

@@ -64,6 +64,19 @@ resource "google_secret_manager_secret_iam_member" "gateway" {
   member    = "serviceAccount:${var.gateway_service_account}"
 }
 
+# Where the key job runs: the new platform network (vpc_network + vpc_subnet, Direct VPC egress,
+# job keyjob_name) or the old Serverless VPC Access connector. Only the settings in use are passed,
+# so a root that stays on the connector keeps the same revoke input (no plan change).
+locals {
+  keyjob_network = var.vpc_network != "" ? tomap({
+    VPC_NETWORK = var.vpc_network
+    VPC_SUBNET  = var.vpc_subnet
+    KEYJOB      = var.keyjob_name
+    }) : tomap({
+    VPC_CONNECTOR = var.vpc_connector
+  })
+}
+
 # Runs on create and when the alias, models, budget or key_version change. The key job then
 # updates the existing key in place (models, budget: same key value), or rotates it when
 # key_version changes (old key deleted, new key in the secret; deploy the agent again).
@@ -73,19 +86,18 @@ resource "terraform_data" "litellm_key" {
 
   provisioner "local-exec" {
     command = "bash '${abspath("${path.module}/../../scripts/litellm-keyjob.sh")}' generate"
-    environment = {
-      KEY_ALIAS     = local.key_alias
-      SECRET        = local.secret_id
-      MODELS        = join(",", var.models)
-      BUDGET        = tostring(var.budget)
-      LITELLM_URL   = var.litellm_url
-      ROTATE        = "1"
-      KEY_VERSION   = tostring(var.key_version)
-      PROJECT_ID    = var.project_id
-      REGION        = var.region
-      RUNTIME_SA    = split("@", var.gateway_service_account)[0]
-      VPC_CONNECTOR = var.vpc_connector
-    }
+    environment = merge({
+      KEY_ALIAS   = local.key_alias
+      SECRET      = local.secret_id
+      MODELS      = join(",", var.models)
+      BUDGET      = tostring(var.budget)
+      LITELLM_URL = var.litellm_url
+      ROTATE      = "1"
+      KEY_VERSION = tostring(var.key_version)
+      PROJECT_ID  = var.project_id
+      REGION      = var.region
+      RUNTIME_SA  = split("@", var.gateway_service_account)[0]
+    }, local.keyjob_network)
   }
 
   depends_on = [google_secret_manager_secret_iam_member.gateway]
@@ -97,15 +109,14 @@ resource "terraform_data" "litellm_key" {
 # Changes of `input` update it in place; only a destroy of the identity runs the step.
 resource "terraform_data" "litellm_key_revoke" {
   count = var.make_key ? 1 : 0
-  input = {
-    KEY_ALIAS     = local.key_alias
-    SECRET        = local.secret_id
-    LITELLM_URL   = var.litellm_url
-    PROJECT_ID    = var.project_id
-    REGION        = var.region
-    RUNTIME_SA    = split("@", var.gateway_service_account)[0]
-    VPC_CONNECTOR = var.vpc_connector
-  }
+  input = merge({
+    KEY_ALIAS   = local.key_alias
+    SECRET      = local.secret_id
+    LITELLM_URL = var.litellm_url
+    PROJECT_ID  = var.project_id
+    REGION      = var.region
+    RUNTIME_SA  = split("@", var.gateway_service_account)[0]
+  }, local.keyjob_network)
 
   provisioner "local-exec" {
     when        = destroy
